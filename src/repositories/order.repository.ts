@@ -4,6 +4,7 @@ import { getBusinessContext } from '../database/businessContext';
 import { CreateOrderDTO, CreateOrderItemDTO } from '../dtos/order.dto';
 import { v4 as uuidv4 } from 'uuid';
 import { decrementStock, incrementStock } from './product.repository';
+import { HttpError } from '../utils/errors';
 
 interface ItemWithPrice {
   id: string;
@@ -14,9 +15,13 @@ interface ItemWithPrice {
   variations: Array<{ variationId: string; priceModifier: number }>;
 }
 
-async function calcItemPrice(conn: mysql.PoolConnection, it: CreateOrderItemDTO): Promise<ItemWithPrice> {
-  const [r1] = await conn.query<any[]>('SELECT price FROM Products WHERE id = ?', [it.productId]);
-  if (!r1[0]) throw new Error('Produto não encontrado: ' + it.productId);
+/** Preço vem sempre do banco; produto e variações precisam ser deste negócio e não excluídos. */
+async function calcItemPrice(conn: mysql.PoolConnection, businessId: string, it: CreateOrderItemDTO): Promise<ItemWithPrice> {
+  const [r1] = await conn.query<any[]>(
+    'SELECT price FROM Products WHERE id = ? AND businessId = ? AND deletedAt IS NULL',
+    [it.productId, businessId]
+  );
+  if (!r1[0]) throw new HttpError('Um dos produtos do pedido não existe mais no cardápio. Atualize a página e tente de novo.');
 
   const unitPrice = parseFloat(r1[0].price);
   let variationTotal = 0;
@@ -25,9 +30,10 @@ async function calcItemPrice(conn: mysql.PoolConnection, it: CreateOrderItemDTO)
   if (it.variations?.length) {
     for (const v of it.variations) {
       const [vRes] = await conn.query<any[]>(
-        'SELECT priceModifier FROM ProductVariations WHERE id = ?', [v.variationId]
+        'SELECT priceModifier FROM ProductVariations WHERE id = ? AND productId = ? AND businessId = ? AND deletedAt IS NULL',
+        [v.variationId, it.productId, businessId]
       );
-      if (!vRes[0]) throw new Error('Variação não encontrada: ' + v.variationId);
+      if (!vRes[0]) throw new HttpError('Uma das opções escolhidas não está mais disponível. Atualize a página e tente de novo.');
       const modifier = parseFloat(vRes[0].priceModifier);
       variationTotal += modifier;
       variationSnapshots.push({ variationId: v.variationId, priceModifier: modifier });
@@ -77,7 +83,7 @@ export const createOrder = async (data: CreateOrderDTO) => {
     let itemsTotal = 0;
     const itemsWithPrice: ItemWithPrice[] = [];
     for (const it of data.items) {
-      const item = await calcItemPrice(conn, it);
+      const item = await calcItemPrice(conn, businessId, it);
       itemsWithPrice.push(item);
       itemsTotal += item.finalPrice * it.quantity;
     }
@@ -168,9 +174,17 @@ export const updateOrderStatus = async (orderId: number, status: string) => {
     await conn.beginTransaction();
 
     const [currentRows] = await conn.query<any[]>(
-      'SELECT status FROM Orders WHERE id = ? AND businessId = ?', [orderId, businessId]
+      'SELECT status FROM Orders WHERE id = ? AND businessId = ? FOR UPDATE', [orderId, businessId]
     );
-    const previousStatus = currentRows[0]?.status;
+    if (!currentRows[0]) {
+      await conn.rollback();
+      return null;
+    }
+    const previousStatus = currentRows[0].status;
+    if (previousStatus === status) {
+      await conn.rollback();
+      return findOrderById(orderId);
+    }
 
     if (status === 'DELIVERED') {
       await conn.query(
@@ -205,8 +219,7 @@ export const updateOrderStatus = async (orderId: number, status: string) => {
     conn.release();
   }
 
-  const [rows] = await pool.query<any[]>('SELECT * FROM Orders WHERE id = ?', [orderId]);
-  return rows[0];
+  return findOrderById(orderId);
 };
 
 export const deleteOrder = async (orderId: number) => {
@@ -218,9 +231,13 @@ export const deleteOrder = async (orderId: number) => {
 
     // Pedido cancelado já devolveu o estoque em updateOrderStatus.
     const [statusRows] = await conn.query<any[]>(
-      'SELECT status FROM Orders WHERE id = ? AND businessId = ?', [orderId, businessId]
+      'SELECT status FROM Orders WHERE id = ? AND businessId = ? FOR UPDATE', [orderId, businessId]
     );
-    if (statusRows[0] && statusRows[0].status !== 'CANCELLED') {
+    if (!statusRows[0]) {
+      await conn.rollback();
+      return false;
+    }
+    if (statusRows[0].status !== 'CANCELLED') {
       await restoreStockForOrder(conn, orderId);
     }
 
@@ -254,6 +271,17 @@ export const updateOrder = async (orderId: number, data: CreateOrderDTO) => {
   try {
     await conn.beginTransaction();
 
+    const [current] = await conn.query<any[]>(
+      'SELECT status FROM Orders WHERE id = ? AND businessId = ? FOR UPDATE', [orderId, businessId]
+    );
+    if (!current[0]) {
+      await conn.rollback();
+      return null;
+    }
+    if (current[0].status === 'CANCELLED') {
+      throw new HttpError('Pedido cancelado não pode ser editado. Reabra o pedido antes.', 409);
+    }
+
     // Devolve o que os itens antigos reservaram; insertItems dá baixa nos novos.
     await restoreStockForOrder(conn, orderId);
 
@@ -268,7 +296,7 @@ export const updateOrder = async (orderId: number, data: CreateOrderDTO) => {
     let itemsTotal = 0;
     const itemsWithPrice: ItemWithPrice[] = [];
     for (const it of data.items) {
-      const item = await calcItemPrice(conn, it);
+      const item = await calcItemPrice(conn, businessId, it);
       itemsWithPrice.push(item);
       itemsTotal += item.finalPrice * it.quantity;
     }

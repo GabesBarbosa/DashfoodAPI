@@ -143,8 +143,8 @@ export const updateChatbotEnabled = async (req: Request, res: Response, next: Ne
 export const updatePaymentMethods = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { paymentMethods } = req.body;
-    if (!Array.isArray(paymentMethods)) {
-      res.status(400).json({ message: 'paymentMethods deve ser um array de { key, label }.' });
+    if (!Array.isArray(paymentMethods) || paymentMethods.length === 0) {
+      res.status(400).json({ message: 'Mantenha pelo menos uma forma de pagamento ativa.' });
       return;
     }
     for (const pm of paymentMethods) {
@@ -286,6 +286,13 @@ export const updateZones = async (req: Request, res: Response, next: NextFunctio
       }
     }
     const sorted = [...(zones as DeliveryZone[])].sort((a, b) => a.minKm - b.minKm);
+    for (let i = 1; i < sorted.length; i++) {
+      if (sorted[i].minKm < sorted[i - 1].maxKm) {
+        const a = sorted[i - 1], b = sorted[i];
+        res.status(400).json({ message: `As faixas ${a.minKm}–${a.maxKm} km e ${b.minKm}–${b.maxKm} km se sobrepõem.` });
+        return;
+      }
+    }
     await setDeliveryZones(sorted);
     res.json({ zones: sorted });
   } catch (err) {

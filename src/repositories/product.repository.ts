@@ -5,11 +5,14 @@ import { CreateProductDTO, UpdateProductDTO, CreateVariationDTO, UpdateVariation
 import { v4 as uuidv4 } from 'uuid';
 import { OutOfStockError } from '../utils/errors';
 
+// Produtos e variações excluídos ficam com deletedAt preenchido (exclusão suave):
+// somem do painel e do cardápio, mas pedidos antigos continuam mostrando o nome.
+
 export const getAllProducts = async () => {
   const { businessId } = getBusinessContext()!;
   const pool = getPool();
   const [rows] = await pool.query<any[]>(
-    'SELECT * FROM Products WHERE businessId = ? ORDER BY createdAt DESC',
+    'SELECT * FROM Products WHERE businessId = ? AND deletedAt IS NULL ORDER BY createdAt DESC',
     [businessId]
   );
   return rows;
@@ -19,7 +22,7 @@ export const getProductById = async (id: string) => {
   const { businessId } = getBusinessContext()!;
   const pool = getPool();
   const [rows] = await pool.query<any[]>(
-    'SELECT * FROM Products WHERE id = ? AND businessId = ?',
+    'SELECT * FROM Products WHERE id = ? AND businessId = ? AND deletedAt IS NULL',
     [id, businessId]
   );
   return rows[0];
@@ -34,44 +37,46 @@ export const createProduct = async (data: CreateProductDTO) => {
     [id, businessId, data.name, data.description || null, data.price, data.category || 'geral',
      data.imageBase64 ?? null, data.stockQuantity ?? null]
   );
-  const [rows] = await pool.query<any[]>('SELECT * FROM Products WHERE id = ?', [id]);
-  return rows[0];
+  return getProductById(id);
 };
 
+/** Atualiza só os campos enviados. Devolve undefined se o produto não for deste negócio. */
 export const updateProduct = async (id: string, data: UpdateProductDTO) => {
   const { businessId } = getBusinessContext()!;
   const pool = getPool();
-  const sets: string[] = [
-    'name        = COALESCE(?, name)',
-    'description = ?',
-    'price       = COALESCE(?, price)',
-    'category    = COALESCE(?, category)',
-  ];
-  const params: any[] = [data.name || null, data.description ?? null, data.price || null, data.category || null];
+  const sets: string[] = [];
+  const params: any[] = [];
 
-  // Campos anuláveis: só entram no UPDATE quando a chave veio no payload.
-  if (data.imageBase64 !== undefined) {
-    sets.push('imageBase64 = ?');
-    params.push(data.imageBase64 ?? null);
-  }
-  if (data.stockQuantity !== undefined) {
-    sets.push('stockQuantity = ?');
-    params.push(normalizeStock(data.stockQuantity));
-  }
+  if (data.name !== undefined) { sets.push('name = ?'); params.push(data.name); }
+  if (data.description !== undefined) { sets.push('description = ?'); params.push(data.description || null); }
+  if (data.price !== undefined) { sets.push('price = ?'); params.push(data.price); }
+  if (data.category !== undefined) { sets.push('category = ?'); params.push(data.category || 'geral'); }
+  if (data.imageBase64 !== undefined) { sets.push('imageBase64 = ?'); params.push(data.imageBase64 ?? null); }
+  if (data.stockQuantity !== undefined) { sets.push('stockQuantity = ?'); params.push(data.stockQuantity); }
 
-  await pool.query(
-    `UPDATE Products SET ${sets.join(', ')} WHERE id = ? AND businessId = ?`,
-    [...params, id, businessId]
-  );
-  const [rows] = await pool.query<any[]>('SELECT * FROM Products WHERE id = ?', [id]);
-  return rows[0];
+  if (sets.length) {
+    await pool.query(
+      `UPDATE Products SET ${sets.join(', ')} WHERE id = ? AND businessId = ? AND deletedAt IS NULL`,
+      [...params, id, businessId]
+    );
+  }
+  return getProductById(id);
 };
 
-export const deleteProduct = async (id: string) => {
+/** Exclusão suave do produto e das variações dele. Devolve false se não era deste negócio. */
+export const deleteProduct = async (id: string): Promise<boolean> => {
   const { businessId } = getBusinessContext()!;
   const pool = getPool();
-  await pool.query('UPDATE OrderItems SET productId = NULL WHERE productId = ?', [id]);
-  await pool.query('DELETE FROM Products WHERE id = ? AND businessId = ?', [id, businessId]);
+  const [res] = await pool.query(
+    'UPDATE Products SET deletedAt = UTC_TIMESTAMP() WHERE id = ? AND businessId = ? AND deletedAt IS NULL',
+    [id, businessId]
+  );
+  if ((res as any).affectedRows === 0) return false;
+  await pool.query(
+    'UPDATE ProductVariations SET deletedAt = UTC_TIMESTAMP() WHERE productId = ? AND businessId = ? AND deletedAt IS NULL',
+    [id, businessId]
+  );
+  return true;
 };
 
 // ---- Stock ----
@@ -79,24 +84,15 @@ export const deleteProduct = async (id: string) => {
 // Regra: stockQuantity NULL significa "sem controle de estoque" — o produto nunca
 // esgota. Qualquer valor numérico é controlado e nunca fica negativo.
 
-/** Normaliza a quantidade recebida do cliente: null/'' = sem controle, resto = inteiro >= 0. */
-function normalizeStock(value: number | null | undefined): number | null {
-  if (value === null || value === undefined || (value as any) === '') return null;
-  const n = Math.floor(Number(value));
-  if (Number.isNaN(n)) return null;
-  return Math.max(0, n);
-}
-
 /** Define a quantidade absoluta em estoque (null desliga o controle para o produto). */
 export const setStock = async (id: string, stockQuantity: number | null) => {
   const { businessId } = getBusinessContext()!;
   const pool = getPool();
   await pool.query(
-    'UPDATE Products SET stockQuantity = ? WHERE id = ? AND businessId = ?',
-    [normalizeStock(stockQuantity), id, businessId]
+    'UPDATE Products SET stockQuantity = ? WHERE id = ? AND businessId = ? AND deletedAt IS NULL',
+    [stockQuantity, id, businessId]
   );
-  const [rows] = await pool.query<any[]>('SELECT * FROM Products WHERE id = ?', [id]);
-  return rows[0];
+  return getProductById(id);
 };
 
 /** Soma um delta ao estoque (entrada de mercadoria, correção). Sem efeito se não controlado. */
@@ -105,11 +101,10 @@ export const adjustStock = async (id: string, delta: number) => {
   const pool = getPool();
   await pool.query(
     `UPDATE Products SET stockQuantity = GREATEST(0, stockQuantity + ?)
-     WHERE id = ? AND businessId = ? AND stockQuantity IS NOT NULL`,
-    [Math.floor(delta), id, businessId]
+     WHERE id = ? AND businessId = ? AND stockQuantity IS NOT NULL AND deletedAt IS NULL`,
+    [Math.trunc(delta), id, businessId]
   );
-  const [rows] = await pool.query<any[]>('SELECT * FROM Products WHERE id = ?', [id]);
-  return rows[0];
+  return getProductById(id);
 };
 
 /**
@@ -159,7 +154,7 @@ export const getLowStockProducts = async (threshold: number) => {
   const pool = getPool();
   const [rows] = await pool.query<any[]>(
     `SELECT * FROM Products
-     WHERE businessId = ? AND stockQuantity IS NOT NULL AND stockQuantity <= ?
+     WHERE businessId = ? AND deletedAt IS NULL AND stockQuantity IS NOT NULL AND stockQuantity <= ?
      ORDER BY stockQuantity ASC, name ASC`,
     [businessId, threshold]
   );
@@ -172,7 +167,7 @@ export const getVariationsByProduct = async (productId: string) => {
   const { businessId } = getBusinessContext()!;
   const pool = getPool();
   const [rows] = await pool.query<any[]>(
-    'SELECT * FROM ProductVariations WHERE productId = ? AND businessId = ? ORDER BY createdAt ASC',
+    'SELECT * FROM ProductVariations WHERE productId = ? AND businessId = ? AND deletedAt IS NULL ORDER BY createdAt ASC',
     [productId, businessId]
   );
   return rows;
@@ -183,22 +178,34 @@ export const getAllVariationsForBusiness = async () => {
   const { businessId } = getBusinessContext()!;
   const pool = getPool();
   const [rows] = await pool.query<any[]>(
-    'SELECT * FROM ProductVariations WHERE businessId = ? ORDER BY createdAt ASC',
+    'SELECT * FROM ProductVariations WHERE businessId = ? AND deletedAt IS NULL ORDER BY createdAt ASC',
     [businessId]
   );
   return rows;
 };
 
+const getVariationById = async (variationId: string) => {
+  const { businessId } = getBusinessContext()!;
+  const pool = getPool();
+  const [rows] = await pool.query<any[]>(
+    'SELECT * FROM ProductVariations WHERE id = ? AND businessId = ? AND deletedAt IS NULL',
+    [variationId, businessId]
+  );
+  return rows[0];
+};
+
+/** Cria a variação. Devolve undefined se o produto não existir neste negócio. */
 export const createVariation = async (productId: string, data: CreateVariationDTO) => {
   const { businessId } = getBusinessContext()!;
+  const product = await getProductById(productId);
+  if (!product) return undefined;
   const pool = getPool();
   const id = uuidv4();
   await pool.query(
     'INSERT INTO ProductVariations (id, productId, businessId, name, type, priceModifier) VALUES (?, ?, ?, ?, ?, ?)',
     [id, productId, businessId, data.name, data.type, data.priceModifier]
   );
-  const [rows] = await pool.query<any[]>('SELECT * FROM ProductVariations WHERE id = ?', [id]);
-  return rows[0];
+  return getVariationById(id);
 };
 
 export const updateVariation = async (variationId: string, data: UpdateVariationDTO) => {
@@ -209,18 +216,19 @@ export const updateVariation = async (variationId: string, data: UpdateVariation
        name          = COALESCE(?, name),
        type          = COALESCE(?, type),
        priceModifier = COALESCE(?, priceModifier)
-     WHERE id = ? AND businessId = ?`,
-    [data.name || null, data.type || null, data.priceModifier ?? null, variationId, businessId]
+     WHERE id = ? AND businessId = ? AND deletedAt IS NULL`,
+    [data.name ?? null, data.type ?? null, data.priceModifier ?? null, variationId, businessId]
   );
-  const [rows] = await pool.query<any[]>('SELECT * FROM ProductVariations WHERE id = ?', [variationId]);
-  return rows[0];
+  return getVariationById(variationId);
 };
 
-export const deleteVariation = async (variationId: string) => {
+/** Exclusão suave (pedidos antigos continuam referenciando a variação). */
+export const deleteVariation = async (variationId: string): Promise<boolean> => {
   const { businessId } = getBusinessContext()!;
   const pool = getPool();
-  await pool.query(
-    'DELETE FROM ProductVariations WHERE id = ? AND businessId = ?',
+  const [res] = await pool.query(
+    'UPDATE ProductVariations SET deletedAt = UTC_TIMESTAMP() WHERE id = ? AND businessId = ? AND deletedAt IS NULL',
     [variationId, businessId]
   );
+  return (res as any).affectedRows > 0;
 };

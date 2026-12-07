@@ -7,6 +7,7 @@ import { LoginDTO, RegisterDTO } from '../dtos/auth.dto';
 import { sendEmail } from './email.service';
 import { HttpError } from '../utils/errors';
 import logger from '../utils/logger';
+import * as v from '../utils/validate';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'restaurant-secret-change-me';
 const JWT_EXPIRES = '24h';
@@ -56,7 +57,15 @@ const generateSlug = async (name: string): Promise<string> => {
   return slug;
 };
 
-export const register = async (data: RegisterDTO) => {
+export const register = async (input: RegisterDTO) => {
+  const body: any = input ?? {};
+  const data: RegisterDTO = {
+    name: v.requiredText(body.name, 'Nome', 200),
+    email: v.email(body.email),
+    password: v.password(body.password),
+    businessName: v.requiredText(body.businessName, 'Nome do estabelecimento', 200),
+    businessType: body.businessType,
+  };
   const existingUser = await authRepo.findUserByEmail(data.email);
   if (existingUser) throw Object.assign(new Error('E-mail já cadastrado'), { status: 409 });
 
@@ -93,7 +102,10 @@ export const updateProfile = async (userId: string, data: { name?: string; email
   const user = await authRepo.findUserById(userId);
   if (!user) throw Object.assign(new Error('Usuário não encontrado'), { status: 404 });
 
+  if (data.name !== undefined) data.name = v.requiredText(data.name, 'Nome', 200);
+  if (data.email) data.email = v.email(data.email);
   if (data.newPassword) {
+    v.password(data.newPassword, 'A nova senha');
     if (!data.currentPassword) throw Object.assign(new Error('Senha atual é obrigatória'), { status: 400 });
     const valid = await bcrypt.compare(data.currentPassword, user.passwordHash);
     if (!valid) throw Object.assign(new Error('Senha atual incorreta'), { status: 400 });

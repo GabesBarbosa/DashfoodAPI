@@ -38,8 +38,7 @@ export const createCustomer = async (data: CreateCustomerDTO) => {
      data.city ?? null, data.uf ?? null,
      data.latitude ?? null, data.longitude ?? null]
   );
-  const [rows] = await pool.query<any[]>('SELECT * FROM Customers WHERE id = ?', [id]);
-  return rows[0];
+  return findCustomerById(id);
 };
 
 export const findCustomerById = async (id: string) => {
@@ -100,8 +99,7 @@ export const updateCustomer = async (id: string, data: UpdateCustomerDTO) => {
      data.latitude ?? null, data.longitude ?? null,
      id, businessId]
   );
-  const [rows] = await pool.query<any[]>('SELECT * FROM Customers WHERE id = ?', [id]);
-  return rows[0];
+  return findCustomerById(id);
 };
 
 export const upsertCustomerByPhone = async (data: CreateCustomerDTO) => {
@@ -112,9 +110,10 @@ export const upsertCustomerByPhone = async (data: CreateCustomerDTO) => {
   return await createCustomer(data);
 };
 
-export const deleteCustomer = async (id: string) => {
+export const deleteCustomer = async (id: string): Promise<boolean> => {
   const { businessId } = getBusinessContext()!;
   const pool = getPool();
+  if (!(await findCustomerById(id))) return false;
   await pool.query(
     'UPDATE Orders SET customerId = NULL WHERE customerId = ? AND businessId = ?',
     [id, businessId]
@@ -123,4 +122,5 @@ export const deleteCustomer = async (id: string) => {
     'DELETE FROM Customers WHERE id = ? AND businessId = ?',
     [id, businessId]
   );
+  return true;
 };

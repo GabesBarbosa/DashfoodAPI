@@ -5,13 +5,49 @@ import { getBusinessContext } from '../database/businessContext';
 import { CreateOrderDTO } from '../dtos/order.dto';
 import logger from '../utils/logger';
 import { broadcast } from './notification.service';
+import { HttpError } from '../utils/errors';
+import * as v from '../utils/validate';
 
-export const createOrder = async (data: CreateOrderDTO) => {
-  const customer = data.customerId
-    ? await customerRepo.findCustomerById(data.customerId)
-    : null;
+export const ORDER_STATUSES = ['RECEIVED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'] as const;
 
-  if (data.customerId && !customer) throw new Error('Cliente não encontrado');
+/** Valida e limpa o corpo de criação/edição de pedido. Preços nunca vêm do cliente. */
+export function normalizeOrderInput(data: any): CreateOrderDTO {
+  const body = data ?? {};
+  if (!Array.isArray(body.items) || body.items.length === 0) {
+    throw new HttpError('O pedido precisa ter pelo menos um item.');
+  }
+  if (body.items.length > 100) throw new HttpError('Pedido com itens demais.');
+  const items = body.items.map((it: any) => {
+    if (!it || typeof it.productId !== 'string' || !it.productId) throw new HttpError('Item sem produto.');
+    const variations = Array.isArray(it.variations)
+      ? it.variations.filter((x: any) => x && typeof x.variationId === 'string').map((x: any) => ({ variationId: x.variationId }))
+      : undefined;
+    return { productId: it.productId, quantity: v.integer(it.quantity, 'Quantidade', 1, 999), variations };
+  });
+  const tableNumber = body.tableNumber === undefined || body.tableNumber === null || body.tableNumber === ''
+    ? undefined : v.integer(body.tableNumber, 'Número da mesa', 1, 9999);
+  return {
+    customerId: body.customerId || null,
+    items,
+    paymentMethod: v.optionalText(body.paymentMethod, 'Forma de pagamento', 50),
+    deliveryAddress: v.optionalText(body.deliveryAddress, 'Endereço de entrega', 500),
+    notes: v.optionalText(body.notes, 'Observações', 1000),
+    deliveryFee: v.optionalMoney(body.deliveryFee, 'Taxa de entrega') ?? 0,
+    channel: v.optionalText(body.channel, 'Canal', 30),
+    tableNumber,
+  };
+}
+
+async function assertCustomer(customerId: string | null) {
+  if (!customerId) return null;
+  const customer = await customerRepo.findCustomerById(customerId);
+  if (!customer) throw new HttpError('Cliente não encontrado.');
+  return customer;
+}
+
+export const createOrder = async (input: CreateOrderDTO) => {
+  const data = normalizeOrderInput(input);
+  const customer = await assertCustomer(data.customerId);
 
   const order = await orderRepo.createOrder(data);
 
@@ -41,6 +77,7 @@ export const getOrdersForCustomer = async (customerId: string) => {
 };
 
 export const setOrderStatus = async (orderId: number, status: string) => {
+  v.oneOf(status, ORDER_STATUSES, 'Status');
   const updated = await orderRepo.updateOrderStatus(orderId, status);
   if (!updated) return updated;
 
@@ -143,6 +180,8 @@ export const deleteOrder = async (orderId: number) => {
   return orderRepo.deleteOrder(orderId);
 };
 
-export const updateOrder = async (orderId: number, data: CreateOrderDTO) => {
+export const updateOrder = async (orderId: number, input: CreateOrderDTO) => {
+  const data = normalizeOrderInput(input);
+  await assertCustomer(data.customerId);
   return orderRepo.updateOrder(orderId, data);
 };

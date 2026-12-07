@@ -33,7 +33,8 @@ export const getCustomer = async (req: Request, res: Response, next: NextFunctio
 
 export const deleteCustomer = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    await customerService.deleteCustomer(req.params.id);
+    const deleted = await customerService.deleteCustomer(req.params.id);
+    if (!deleted) return res.status(404).json({ message: 'Cliente não encontrado' });
     res.status(204).send();
   } catch (err) {
     next(err);

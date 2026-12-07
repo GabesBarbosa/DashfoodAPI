@@ -42,7 +42,8 @@ export const updateProduct = async (req: Request, res: Response, next: NextFunct
 
 export const deleteProduct = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    await productService.deleteProduct(req.params.id);
+    const deleted = await productService.deleteProduct(req.params.id);
+    if (!deleted) return res.status(404).json({ message: 'Produto não encontrado' });
     res.status(204).send();
   } catch (err) {
     next(err);
@@ -81,6 +82,7 @@ export const listVariations = async (req: Request, res: Response, next: NextFunc
 export const createVariation = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const created = await productService.createVariation(req.params.id, req.body);
+    if (!created) return res.status(404).json({ message: 'Produto não encontrado' });
     res.status(201).json(created);
   } catch (err) {
     next(err);
@@ -99,7 +101,8 @@ export const updateVariation = async (req: Request, res: Response, next: NextFun
 
 export const deleteVariation = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    await productService.deleteVariation(req.params.vid);
+    const deleted = await productService.deleteVariation(req.params.vid);
+    if (!deleted) return res.status(404).json({ message: 'Variação não encontrada' });
     res.status(204).send();
   } catch (err) {
     next(err);

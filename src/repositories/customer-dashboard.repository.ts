@@ -4,10 +4,10 @@ import { getBusinessContext } from '../database/businessContext';
 function getCustomerDateFilter(period: string, alias: string = ''): string {
   const col = alias ? `${alias}.createdAt` : 'createdAt';
   switch (period) {
-    case 'day':   return `AND ${col} >= DATE(NOW())`;
-    case 'week':  return `AND ${col} >= DATE_SUB(NOW(), INTERVAL 7 DAY)`;
-    case 'month': return `AND ${col} >= DATE_SUB(NOW(), INTERVAL 1 MONTH)`;
-    default:      return `AND ${col} >= DATE_SUB(NOW(), INTERVAL 7 DAY)`;
+    case 'day':   return `AND ${col} >= CONVERT_TZ(DATE(CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', '-03:00')), '-03:00', '+00:00')`;
+    case 'week':  return `AND ${col} >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 7 DAY)`;
+    case 'month': return `AND ${col} >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 MONTH)`;
+    default:      return `AND ${col} >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 7 DAY)`;
   }
 }
 
@@ -52,9 +52,9 @@ export const getCustomerAnalytics = async (period: string = 'week') => {
   `, [businessId]);
 
   const [newByDay] = await pool.query<any[]>(`
-    SELECT DATE(createdAt) AS day, COUNT(*) AS count
+    SELECT DATE(CONVERT_TZ(createdAt, '+00:00', '-03:00')) AS day, COUNT(*) AS count
     FROM Customers WHERE businessId = ? ${dateF}
-    GROUP BY DATE(createdAt)
+    GROUP BY DATE(CONVERT_TZ(createdAt, '+00:00', '-03:00'))
     ORDER BY day ASC
   `, [businessId]);
 
@@ -89,31 +89,31 @@ export const getCustomerAnalytics = async (period: string = 'week') => {
       END AS returnRate
     FROM (
       SELECT
-        DATE_FORMAT(o.createdAt, '%Y-%m') AS month,
+        DATE_FORMAT(CONVERT_TZ(o.createdAt, '+00:00', '-03:00'), '%Y-%m') AS month,
         COUNT(DISTINCT o.customerId) AS totalActive,
         COUNT(DISTINCT CASE WHEN prev.customerId IS NOT NULL THEN o.customerId END) AS returning
       FROM Orders o
       LEFT JOIN (
         SELECT DISTINCT customerId FROM Orders
-        WHERE businessId = ? AND createdAt < DATE_SUB(NOW(), INTERVAL 1 MONTH)
+        WHERE businessId = ? AND createdAt < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 MONTH)
       ) prev ON o.customerId = prev.customerId
-      WHERE o.businessId = ? AND o.createdAt >= DATE_SUB(NOW(), INTERVAL 6 MONTH)
-      GROUP BY DATE_FORMAT(o.createdAt, '%Y-%m')
+      WHERE o.businessId = ? AND o.createdAt >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 6 MONTH)
+      GROUP BY DATE_FORMAT(CONVERT_TZ(o.createdAt, '+00:00', '-03:00'), '%Y-%m')
     ) m
     ORDER BY m.month ASC
   `, [businessId, businessId]);
 
   const [growth] = await pool.query<any[]>(`
-    SELECT DATE_FORMAT(createdAt, '%Y-%m') AS month, COUNT(*) AS newCount
+    SELECT DATE_FORMAT(CONVERT_TZ(createdAt, '+00:00', '-03:00'), '%Y-%m') AS month, COUNT(*) AS newCount
     FROM Customers
-    WHERE businessId = ? AND createdAt >= DATE_SUB(NOW(), INTERVAL 6 MONTH)
-    GROUP BY DATE_FORMAT(createdAt, '%Y-%m')
+    WHERE businessId = ? AND createdAt >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 6 MONTH)
+    GROUP BY DATE_FORMAT(CONVERT_TZ(createdAt, '+00:00', '-03:00'), '%Y-%m')
     ORDER BY month ASC
   `, [businessId]);
 
   const [totalBeforeRes] = await pool.query<any[]>(`
     SELECT COUNT(*) AS c FROM Customers
-    WHERE businessId = ? AND createdAt < DATE_SUB(NOW(), INTERVAL 6 MONTH)
+    WHERE businessId = ? AND createdAt < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 6 MONTH)
   `, [businessId]);
   const totalBefore = (totalBeforeRes as any[])[0].c;
 
@@ -135,7 +135,7 @@ export const getCustomerAnalytics = async (period: string = 'week') => {
 
   const [avgInterval] = await pool.query<any[]>(`
     SELECT
-      DATE_FORMAT(createdAt, '%Y-%m') AS month,
+      DATE_FORMAT(CONVERT_TZ(createdAt, '+00:00', '-03:00'), '%Y-%m') AS month,
       AVG(TIMESTAMPDIFF(DAY, prevCreatedAt, createdAt)) AS avgDays
     FROM (
       SELECT customerId, createdAt,
@@ -143,8 +143,8 @@ export const getCustomerAnalytics = async (period: string = 'week') => {
       FROM Orders WHERE businessId = ?
     ) o2
     WHERE prevCreatedAt IS NOT NULL
-      AND createdAt >= DATE_SUB(NOW(), INTERVAL 6 MONTH)
-    GROUP BY DATE_FORMAT(createdAt, '%Y-%m')
+      AND createdAt >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 6 MONTH)
+    GROUP BY DATE_FORMAT(CONVERT_TZ(createdAt, '+00:00', '-03:00'), '%Y-%m')
     ORDER BY month ASC
   `, [businessId]);
 

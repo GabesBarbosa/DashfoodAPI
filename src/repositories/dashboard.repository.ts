@@ -1,23 +1,32 @@
 import { getPool } from '../database/mysqlClient';
 import { getBusinessContext } from '../database/businessContext';
 
-function getDateFilter(period: string): string {
+// Datas são gravadas em UTC; o restaurante enxerga o dia no horário de Brasília
+// (UTC-3, sem horário de verão desde 2019). "Hoje" começa à meia-noite de Brasília.
+const BRT = "'-03:00'";
+const local = (col: string) => `CONVERT_TZ(${col}, '+00:00', ${BRT})`;
+const START_OF_TODAY_UTC = `CONVERT_TZ(DATE(CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', ${BRT})), ${BRT}, '+00:00')`;
+
+function periodStart(period: string): string {
   switch (period) {
-    case 'day':   return `AND o.createdAt >= DATE(NOW())`;
-    case 'week':  return `AND o.createdAt >= DATE_SUB(NOW(), INTERVAL 7 DAY)`;
-    case 'month': return `AND o.createdAt >= DATE_SUB(NOW(), INTERVAL 1 MONTH)`;
-    default:      return `AND o.createdAt >= DATE_SUB(NOW(), INTERVAL 7 DAY)`;
+    case 'day':   return START_OF_TODAY_UTC;
+    case 'month': return 'DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 MONTH)';
+    case 'week':
+    default:      return 'DATE_SUB(UTC_TIMESTAMP(), INTERVAL 7 DAY)';
   }
 }
 
-function getDateFilterNoAlias(period: string): string {
-  switch (period) {
-    case 'day':   return `AND createdAt >= DATE(NOW())`;
-    case 'week':  return `AND createdAt >= DATE_SUB(NOW(), INTERVAL 7 DAY)`;
-    case 'month': return `AND createdAt >= DATE_SUB(NOW(), INTERVAL 1 MONTH)`;
-    default:      return `AND createdAt >= DATE_SUB(NOW(), INTERVAL 7 DAY)`;
-  }
+function getDateFilter(period: string): string {
+  return `AND o.createdAt >= ${periodStart(period)}`;
 }
+
+function getDateFilterNoAlias(period: string): string {
+  return `AND createdAt >= ${periodStart(period)}`;
+}
+
+/** Faturamento, ticket e mais vendidos ignoram pedidos cancelados. */
+const NOT_CANCELLED = "AND status <> 'CANCELLED'";
+const NOT_CANCELLED_O = "AND o.status <> 'CANCELLED'";
 
 export const getStats = async (period: string = 'week') => {
   const { businessId } = getBusinessContext()!;
@@ -26,11 +35,11 @@ export const getStats = async (period: string = 'week') => {
 
   const [counts] = await pool.query<any[]>(`
     SELECT
-      (SELECT COUNT(*) FROM Orders WHERE businessId = ? ${dateF}) AS totalOrders,
-      (SELECT COUNT(*) FROM Orders WHERE businessId = ? AND status NOT IN ('OUT_FOR_DELIVERY', 'DELIVERED') ${dateF}) AS pendingOrders,
+      (SELECT COUNT(*) FROM Orders WHERE businessId = ? ${dateF} ${NOT_CANCELLED}) AS totalOrders,
+      (SELECT COUNT(*) FROM Orders WHERE businessId = ? AND status IN ('RECEIVED', 'PREPARING') ${dateF}) AS pendingOrders,
       (SELECT COUNT(*) FROM Customers WHERE businessId = ?) AS totalCustomers,
-      (SELECT COUNT(*) FROM Products WHERE businessId = ?) AS totalProducts,
-      (SELECT IFNULL(SUM(total), 0) FROM Orders WHERE businessId = ? ${dateF}) AS totalRevenue
+      (SELECT COUNT(*) FROM Products WHERE businessId = ? AND deletedAt IS NULL) AS totalProducts,
+      (SELECT IFNULL(SUM(total), 0) FROM Orders WHERE businessId = ? ${dateF} ${NOT_CANCELLED}) AS totalRevenue
   `, [businessId, businessId, businessId, businessId, businessId]);
 
   const [recentOrders] = await pool.query<any[]>(`
@@ -50,7 +59,7 @@ export const getStats = async (period: string = 'week') => {
     FROM OrderItems oi
     INNER JOIN Products p ON oi.productId = p.id
     INNER JOIN Orders o ON oi.orderId = o.id
-    WHERE o.businessId = ? ${getDateFilter(period)}
+    WHERE o.businessId = ? ${getDateFilter(period)} ${NOT_CANCELLED_O}
     GROUP BY p.name
     ORDER BY totalSold DESC
     LIMIT 5
@@ -90,7 +99,7 @@ export const getAnalytics = async (period: string = 'week') => {
       COUNT(*) AS periodOrders,
       IFNULL(AVG(total), 0) AS avgTicket
     FROM Orders
-    WHERE businessId = ? ${dateNoAlias}
+    WHERE businessId = ? ${dateNoAlias} ${NOT_CANCELLED}
   `, [businessId]);
 
   const [avgDelivery] = await pool.query<any[]>(`
@@ -104,17 +113,17 @@ export const getAnalytics = async (period: string = 'week') => {
     FROM OrderItems oi
     INNER JOIN Orders o ON oi.orderId = o.id
     INNER JOIN Products p ON oi.productId = p.id
-    WHERE o.businessId = ? ${dateF}
+    WHERE o.businessId = ? ${dateF} ${NOT_CANCELLED_O}
     GROUP BY p.name
     ORDER BY SUM(oi.quantity) DESC
     LIMIT 1
   `, [businessId]);
 
   const [salesByDay] = await pool.query<any[]>(`
-    SELECT DATE(o.createdAt) AS day, COUNT(*) AS orders, IFNULL(SUM(o.total), 0) AS revenue
+    SELECT DATE(${local('o.createdAt')}) AS day, COUNT(*) AS orders, IFNULL(SUM(o.total), 0) AS revenue
     FROM Orders o
-    WHERE o.businessId = ? ${dateF}
-    GROUP BY DATE(o.createdAt)
+    WHERE o.businessId = ? ${dateF} ${NOT_CANCELLED_O}
+    GROUP BY day
     ORDER BY day ASC
   `, [businessId]);
 
@@ -125,7 +134,7 @@ export const getAnalytics = async (period: string = 'week') => {
     FROM OrderItems oi
     INNER JOIN Products p ON oi.productId = p.id
     INNER JOIN Orders o ON oi.orderId = o.id
-    WHERE o.businessId = ? ${dateF}
+    WHERE o.businessId = ? ${dateF} ${NOT_CANCELLED_O}
     GROUP BY p.name, p.category
     ORDER BY totalSold DESC
     LIMIT 10
@@ -136,15 +145,15 @@ export const getAnalytics = async (period: string = 'week') => {
            COUNT(*) AS count,
            IFNULL(SUM(total), 0) AS revenue
     FROM Orders
-    WHERE businessId = ? ${dateNoAlias}
+    WHERE businessId = ? ${dateNoAlias} ${NOT_CANCELLED}
     GROUP BY paymentMethod
   `, [businessId]);
 
   const [ordersByHour] = await pool.query<any[]>(`
-    SELECT HOUR(createdAt) AS hour, COUNT(*) AS count
+    SELECT HOUR(${local('createdAt')}) AS hour, COUNT(*) AS count
     FROM Orders
-    WHERE businessId = ? ${dateNoAlias}
-    GROUP BY HOUR(createdAt)
+    WHERE businessId = ? ${dateNoAlias} ${NOT_CANCELLED}
+    GROUP BY hour
     ORDER BY hour ASC
   `, [businessId]);
 
@@ -155,7 +164,7 @@ export const getAnalytics = async (period: string = 'week') => {
     FROM OrderItems oi
     INNER JOIN Products p ON oi.productId = p.id
     INNER JOIN Orders o ON oi.orderId = o.id
-    WHERE o.businessId = ? ${dateF}
+    WHERE o.businessId = ? ${dateF} ${NOT_CANCELLED_O}
     GROUP BY p.category
     ORDER BY totalRevenue DESC
   `, [businessId]);
@@ -163,7 +172,7 @@ export const getAnalytics = async (period: string = 'week') => {
   const [ordersByChannel] = await pool.query<any[]>(`
     SELECT IFNULL(channel, 'balcao') AS channel, COUNT(*) AS count, IFNULL(SUM(total), 0) AS revenue
     FROM Orders
-    WHERE businessId = ? ${dateNoAlias}
+    WHERE businessId = ? ${dateNoAlias} ${NOT_CANCELLED}
     GROUP BY channel
   `, [businessId]);
 
@@ -175,10 +184,10 @@ export const getAnalytics = async (period: string = 'week') => {
   `, [businessId]);
 
   const [ticketByDay] = await pool.query<any[]>(`
-    SELECT DATE(createdAt) AS day, IFNULL(AVG(total), 0) AS avgTicket
+    SELECT DATE(${local('createdAt')}) AS day, IFNULL(AVG(total), 0) AS avgTicket
     FROM Orders
-    WHERE businessId = ? ${dateNoAlias}
-    GROUP BY DATE(createdAt)
+    WHERE businessId = ? ${dateNoAlias} ${NOT_CANCELLED}
+    GROUP BY day
     ORDER BY day ASC
   `, [businessId]);
 

@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS Products (
   -- NULL = produto sem controle de estoque (sempre disponível); 0 = esgotado
   stockQuantity INT NULL,
   createdAt   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  deletedAt   DATETIME NULL,
   CONSTRAINT FK_Products_Businesses FOREIGN KEY (businessId) REFERENCES Businesses(id)
 );
 
@@ -82,6 +83,7 @@ CREATE TABLE IF NOT EXISTS ProductVariations (
   type          VARCHAR(50) NOT NULL DEFAULT 'custom',
   priceModifier DECIMAL(10,2) NOT NULL DEFAULT 0,
   createdAt     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  deletedAt     DATETIME NULL,
   CONSTRAINT FK_ProductVariations_Products FOREIGN KEY (productId) REFERENCES Products(id),
   CONSTRAINT FK_ProductVariations_Businesses FOREIGN KEY (businessId) REFERENCES Businesses(id)
 );

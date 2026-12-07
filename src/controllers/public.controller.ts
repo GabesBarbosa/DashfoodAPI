@@ -10,6 +10,7 @@ import { getPool } from '../database/mysqlClient';
 import { lookupCep } from '../services/geocoding.service';
 import { quoteShipping } from '../services/delivery.service';
 import logger from '../utils/logger';
+import * as v from '../utils/validate';
 import type { PublicRequest } from '../middlewares/publicBusiness.middleware';
 
 /* ─── GET /api/public/:slug/business ─── */
@@ -90,7 +91,8 @@ export const getTopProducts = async (_req: PublicRequest, res: Response, next: N
       INNER JOIN Orders o ON oi.orderId = o.id
       INNER JOIN Products p ON oi.productId = p.id
       WHERE o.businessId = ?
-        AND o.createdAt >= DATE_SUB(NOW(), INTERVAL 30 DAY)
+        AND p.deletedAt IS NULL
+        AND o.createdAt >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 30 DAY)
         AND o.status NOT IN ('CANCELLED')
       GROUP BY p.id, p.name, p.description, p.price, p.category, p.imageBase64, p.stockQuantity
       ORDER BY totalSold DESC
@@ -220,13 +222,11 @@ export const postCustomer = async (req: PublicRequest, res: Response, next: Next
 
     // Modo mesa: phone é opcional — usa identificador da mesa como chave
     const isTableMode = !phone && custTableNumber;
-    const resolvedPhone = isTableMode
-      ? `mesa_${custTableNumber}`
-      : (phone && typeof phone === 'string' ? customerRepo.normalizePhone(phone) : null);
-
-    if (!resolvedPhone) {
-      return res.status(400).json({ message: 'Telefone é obrigatório.' });
+    const tableNum = Number(custTableNumber);
+    if (isTableMode && !(Number.isInteger(tableNum) && tableNum > 0)) {
+      return res.status(400).json({ message: 'Número da mesa inválido.' });
     }
+    const resolvedPhone = isTableMode ? `mesa_${tableNum}` : v.phone(phone);
 
     const resolvedName = (name && typeof name === 'string' && name.trim())
       ? name.trim()
@@ -293,6 +293,19 @@ export const postOrder = async (req: PublicRequest, res: Response, next: NextFun
       variations: Array.isArray(it.variations) ? it.variations : undefined,
     }));
 
+    // A taxa vem do navegador, então só é aceita se for uma das faixas cadastradas.
+    // Retirada e mesa não pagam entrega.
+    const address = typeof deliveryAddress === 'string' ? deliveryAddress.trim() : '';
+    let fee = 0;
+    if (!isTableOrder && address) {
+      const zones = await getDeliveryZones();
+      const sent = Number(deliveryFee);
+      if (!Number.isFinite(sent) || !zones.some(z => Math.abs(z.fee - sent) < 0.005)) {
+        return res.status(400).json({ message: 'Não foi possível confirmar a taxa de entrega. Calcule o frete novamente.' });
+      }
+      fee = sent;
+    }
+
     let orderNotes = typeof notes === 'string' ? notes.trim() : '';
     if (paymentMethod && /dinheiro/i.test(paymentMethod) && changeFor) {
       const amount = parseFloat(String(changeFor));
@@ -305,8 +318,8 @@ export const postOrder = async (req: PublicRequest, res: Response, next: NextFun
       customerId,
       items: normalizedItems,
       paymentMethod,
-      deliveryAddress: deliveryAddress || undefined,
-      deliveryFee: typeof deliveryFee === 'number' ? deliveryFee : 0,
+      deliveryAddress: address || undefined,
+      deliveryFee: fee,
       notes: orderNotes || undefined,
       channel: isTableOrder ? 'mesa' : 'web',
       tableNumber: validTable,

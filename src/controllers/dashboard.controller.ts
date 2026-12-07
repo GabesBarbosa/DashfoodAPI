@@ -69,6 +69,9 @@ const CHANNEL_PT: Record<string, string> = {
   balcao: 'Balcão', delivery: 'Delivery', whatsapp: 'WhatsApp', web: 'Cardápio online',
   mesa: 'Mesa', ifood: 'iFood', telefone: 'Telefone', site: 'Site/App',
 };
+const PAYMENT_PT: Record<string, string> = {
+  PIX: 'Pix', CREDIT: 'Cartão de crédito', DEBIT: 'Cartão de débito', CASH: 'Dinheiro',
+};
 
 /** 12.5 → "12,50" (vírgula decimal, como o Excel em português espera). */
 const fmtBR = (v: any) => (Number(v) || 0).toFixed(2).replace('.', ',');
@@ -98,7 +101,7 @@ export const exportOrdersCsv = async (req: Request, res: Response, next: NextFun
       r.cliente ?? '',
       CHANNEL_PT[r.channel] ?? r.channel ?? '',
       STATUS_PT[r.status] ?? r.status,
-      r.paymentMethod ?? '',
+      PAYMENT_PT[r.paymentMethod] ?? r.paymentMethod ?? '',
       fmtBR(r.deliveryFee),
       fmtBR(r.total),
     ].map(csvField).join(';'));
