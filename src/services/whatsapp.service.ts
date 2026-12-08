@@ -50,9 +50,16 @@ function rememberBotMessage(state: BusinessWhatsAppState, id: string | null | un
 }
 
 /** Resolve um JID (inclusive @lid) para o JID com o número real do contato. */
-async function resolveContactJid(state: BusinessWhatsAppState, jid: string): Promise<string> {
+async function resolveContactJid(state: BusinessWhatsAppState, jid: string, altJid?: string | null): Promise<string> {
   const normalizedJid = jidNormalizedUser(jid);
   if (!normalizedJid.endsWith('@lid')) return normalizedJid;
+
+  // 0) Baileys 7 já manda o JID com o número real junto da mensagem (key.remoteJidAlt).
+  if (altJid && altJid.endsWith('@s.whatsapp.net')) {
+    const resolved = jidNormalizedUser(altJid);
+    state.lidCache.set(normalizedJid, resolved);
+    return resolved;
+  }
 
   // 1) Resolvedor nativo do Baileys (persistido no auth state, alimentado pelo
   //    próprio protocolo Signal) — mais confiável que o cache local abaixo, que só
@@ -125,13 +132,15 @@ export async function initWhatsApp(businessId: string): Promise<void> {
   const baseDataPath = process.env.WWEBJS_DATA_PATH || '.wwebjs_auth';
   const authDir = path.join(baseDataPath, businessId);
 
-  if (!fs.existsSync(authDir)) {
-    fs.mkdirSync(authDir, { recursive: true });
-  }
-
   console.log(`[WhatsApp:${businessId}] authDir: ${authDir} (tentativa ${state.retryCount + 1}/${MAX_RETRIES})`);
 
   try {
+    // Dentro do try: sem permissão de escrita (ex.: container rodando como "node"),
+    // o erro antes escapava como promise rejeitada e o estado ficava "inicializando" pra sempre.
+    if (!fs.existsSync(authDir)) {
+      fs.mkdirSync(authDir, { recursive: true });
+    }
+
     const { state: authState, saveCreds } = await useMultiFileAuthState(authDir);
     const { version } = await fetchLatestBaileysVersion();
     console.log(`[WhatsApp:${businessId}] Usando versão WA: ${version}`);
@@ -262,7 +271,7 @@ export async function initWhatsApp(businessId: string): Promise<void> {
               setTimeout(async () => {
                 if (state.botSentIds.has(ownId)) return;
                 try {
-                  const phone = cleanPhone(await resolveContactJid(state, ownJid));
+                  const phone = cleanPhone(await resolveContactJid(state, ownJid, msg.key.remoteJidAlt));
                   if (phone) renewHandoff(businessId, phone);
                 } catch { /* ignora */ }
               }, OWN_MESSAGE_CHECK_DELAY);
@@ -288,11 +297,16 @@ export async function initWhatsApp(businessId: string): Promise<void> {
           if (!body) continue;
 
           const replyJid = msg.key.remoteJid!;
-          const phone = await resolveContactJid(state, replyJid);
+          const phone = await resolveContactJid(state, replyJid, msg.key.remoteJidAlt);
+          logger.info(`[WhatsApp:${businessId}] Mensagem de ${phone}: "${body.slice(0, 80)}"`);
 
           const reply = await businessStorage.run(businessContext, () =>
             handleMessage(phone, body)
           );
+
+          if (!reply) {
+            logger.info(`[WhatsApp:${businessId}] Sem resposta para ${phone} (chatbot desligado, cooldown ou atendimento humano).`);
+          }
 
           if (reply && state.socket) {
             const sent = await state.socket.sendMessage(replyJid, { text: reply });

@@ -17,11 +17,13 @@ function cooldownKey(businessId: string, phone: string): string {
 }
 
 function shouldGreet(businessId: string, phone: string): boolean {
-  const key = cooldownKey(businessId, phone);
-  const last = lastGreeting.get(key);
-  if (last && Date.now() - last < COOLDOWN_MS) return false;
-  lastGreeting.set(key, Date.now());
-  return true;
+  const last = lastGreeting.get(cooldownKey(businessId, phone));
+  return !(last && Date.now() - last < COOLDOWN_MS);
+}
+
+/** Só marca o cooldown quando a saudação foi de fato montada (erro não silencia por 30 min). */
+function markGreeted(businessId: string, phone: string): void {
+  lastGreeting.set(cooldownKey(businessId, phone), Date.now());
 }
 
 /* ─── Normalização ─── */
@@ -124,6 +126,8 @@ export async function handleMessage(rawPhone: string, body: string): Promise<str
       logger.warn(`[Chatbot] Business não encontrado para ${ctx.businessId}`);
       return '';
     }
+
+    markGreeted(ctx.businessId, phone);
 
     if (customer) {
       const token = createShopToken(ctx.businessId, phone);

@@ -27,18 +27,28 @@ const TABLES: string[] = [
 
 export async function runMigrations(): Promise<void> {
   const pool = getPool();
+  // Cada passo é independente: uma falha não impede os outros (antes, um erro
+  // pulava o resto e o código quebrava depois com "Unknown column").
   for (const ddl of TABLES) {
-    await pool.query(ddl);
+    try {
+      await pool.query(ddl);
+    } catch (err: any) {
+      console.error(`[DB] Falha ao criar tabela: ${err.message}`);
+    }
   }
   for (const { table, column, ddl } of COLUMNS) {
-    const [rows] = await pool.query<any[]>(
-      `SELECT 1 FROM information_schema.COLUMNS
-       WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) = LOWER(?) AND COLUMN_NAME = ?`,
-      [table, column]
-    );
-    if (rows.length === 0) {
-      await pool.query(ddl);
-      console.log(`[DB] Migração aplicada: ${table}.${column}`);
+    try {
+      const [rows] = await pool.query<any[]>(
+        `SELECT 1 FROM information_schema.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) = LOWER(?) AND COLUMN_NAME = ?`,
+        [table, column]
+      );
+      if (rows.length === 0) {
+        await pool.query(ddl);
+        console.log(`[DB] Migração aplicada: ${table}.${column}`);
+      }
+    } catch (err: any) {
+      console.error(`[DB] Falha na migração ${table}.${column}: ${err.message}`);
     }
   }
 }

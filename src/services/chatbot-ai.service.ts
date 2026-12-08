@@ -252,6 +252,7 @@ export async function handleAiMessage(phone: string, body: string): Promise<stri
       .filter((b): b is Anthropic.TextBlock => b.type === 'text')
       .map(b => b.text)
       .join('\n')
+      .replace(/\*\*(.+?)\*\*/g, '*$1*') // negrito Markdown → negrito do WhatsApp
       .trim();
 
     // A IA sinalizou que não consegue resolver: passa a conversa para um atendente.
