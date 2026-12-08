@@ -31,6 +31,8 @@ const allowedOrigins = [
   'http://localhost:4200',
   'https://dashfood.vercel.app',
   'https://dashfood-rose.vercel.app',
+  'https://dashfood.online',
+  'https://www.dashfood.online',
   ...spaOrigins
 ];
 

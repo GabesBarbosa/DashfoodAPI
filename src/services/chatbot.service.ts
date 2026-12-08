@@ -71,7 +71,7 @@ async function avisoFechado(): Promise<string> {
 /* ─── URL do cardápio público ─── */
 
 function buildShopUrl(slug: string, token?: string): string {
-  const base = (process.env.PUBLIC_SHOP_URL || 'https://dashfood-rose.vercel.app').replace(/\/$/, '');
+  const base = (process.env.PUBLIC_SHOP_URL || 'https://dashfood.online').replace(/\/$/, '');
   const url = `${base}/c/${slug}`;
   return token ? `${url}?token=${token}` : url;
 }
