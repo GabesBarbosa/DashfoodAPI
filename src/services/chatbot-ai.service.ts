@@ -103,12 +103,12 @@ async function buildSystemPrompt(shopUrl: string): Promise<string | null> {
 
   const menu = (products as any[])
     .filter(p => p.stockQuantity === null || p.stockQuantity === undefined || p.stockQuantity > 0)
-    .map(p => `- ${p.name} (${p.category}) — R$ ${Number(p.price).toFixed(2)}${p.description ? ': ' + p.description : ''}`)
+    .map(p => `- ${p.name} (${p.category}) — R$ ${Number(p.price).toFixed(2).replace(".", ",")}${p.description ? ': ' + p.description : ''}`)
     .join('\n') || '(nenhum produto cadastrado no momento)';
 
   const payments = paymentMethods.map(p => p.label).join(', ') || 'não informado';
   const deliveryInfo = zones.length
-    ? zones.map(z => `até ${z.maxKm}km: R$ ${z.fee.toFixed(2)}`).join(' | ')
+    ? zones.map(z => `até ${z.maxKm}km: R$ ${z.fee.toFixed(2).replace(".", ",")}`).join(' | ')
     : 'consulte pelo cardápio';
 
   // O prompt é montado a cada mensagem, então "Situação agora" está sempre atualizada.
@@ -139,6 +139,9 @@ async function buildSystemPrompt(shopUrl: string): Promise<string | null> {
     '- Responda sempre em português do Brasil, em tom simpático, direto e curto (estilo mensagem de WhatsApp — sem markdown, sem títulos, no máximo 3-4 frases).',
     '- Use SOMENTE os itens e preços listados acima. Nunca invente produto, sabor, adicional ou preço que não esteja no cardápio.',
     '- Você não finaliza pedidos pelo chat. Quando o cliente quiser pedir, envie o link do cardápio acima.',
+    '- Se o cliente pedir o cardápio, o menu, o link, "o que tem" ou quiser ver as opções, NÃO liste os itens por escrito: responda com uma frase curta e o link do cardápio online (copie o link exatamente como está acima, completo).',
+    '- O cardápio acima serve para você tirar dúvidas pontuais (se tem tal item, quanto custa, o que vem). Cite no máximo 2-3 itens por mensagem e, sempre que fizer sentido, termine com o link.',
+    '- Na primeira mensagem da conversa (um "oi", "boa noite"...), cumprimente e já envie o link do cardápio.',
     '- Se o cliente perguntar sobre o status de um pedido e nenhum "DADOS REAIS DO PEDIDO" aparecer nesta conversa, peça o número do pedido — nunca invente um status.',
     '- Se perguntarem o horário, responda com base em "Horário de funcionamento" acima.',
     '- Se estiver FECHADO e o cliente quiser pedir, avise com simpatia e diga quando abre.',
@@ -201,7 +204,7 @@ async function buildOrderStatusNote(customer: any | null, body: string): Promise
   }
 
   const label = STATUS_LABELS[order.status] || order.status;
-  const total = Number(order.total).toFixed(2);
+  const total = Number(order.total).toFixed(2).replace('.', ',');
   const createdAt = new Date(order.createdAt).toLocaleString('pt-BR');
   return `DADOS REAIS DO PEDIDO #${orderId} (use exatamente essas informações, não invente nada além disso): status atual = "${label}"; total = R$ ${total}; feito em ${createdAt}.`;
 }
