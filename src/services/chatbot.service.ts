@@ -104,7 +104,10 @@ export async function handleMessage(rawPhone: string, body: string): Promise<str
   // cooldown de saudação abaixo — esse cooldown é só pra não repetir o "oi fixo".
   const mode = await getChatbotMode();
   if (mode === 'ai') {
-    return handleAiMessage(phone, body);
+    const aiReply = await handleAiMessage(phone, body).catch(() => '');
+    if (aiReply) return aiReply;
+    // IA indisponível (ex.: ANTHROPIC_API_KEY ausente): cai no fluxo simples em vez de ficar mudo.
+    logger.warn(`[Chatbot] IA sem resposta para ${phone} — usando o fluxo sem IA.`);
   }
 
   // Pergunta de horário é respondida sempre, mesmo dentro do cooldown da saudação.
